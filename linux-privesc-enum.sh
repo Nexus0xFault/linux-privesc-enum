@@ -1,110 +1,148 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-RED=$'\e[31m'
-GREEN=$'\e[32m'
-RESET=$'\e[0m'
+if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then
+    RED=$'\e[31m'
+    GREEN=$'\e[32m'
+    RESET=$'\e[0m'
+else
+    RED=''
+    GREEN=''
+    RESET=''
+fi
 
-banner() {
+Banner() {
     local title=$1
 
     printf '%s\n' "#############################################"
-    printf '%s\n' "| ${title}"
+    printf '| %s\n' "$title"
     printf '%s\n\n' "#############################################"
 }
 
-show() {
+Show() {
     local label=$1
     shift
 
     printf '%s%s:%s\n' "$RED" "$label" "$RESET"
-    "$@"
+
+    if ! "$@"; then
+        printf '[!] Failed to execute: %s\n' "$label" >&2
+    fi
+
     printf '\n'
 }
 
-Help(){
-    echo "1123"
+Help() {
+    cat <<EOF
+Usage: ${0##*/} [arguments]
+
+Arguments:
+    user        Show user information
+    ss          Search SUID / SGID files
+    ss=PATH     Search SUID / SGID files in PATH
+    s           Show system information
+    n           Show network information
+    o           Show other information
+    help        Show this help message
+
+Examples:
+    ${0##*/} user
+    ${0##*/} ss
+    ${0##*/} ss=/usr/local
+    ${0##*/} user s n
+EOF
 }
 
 Users() {
-    banner "Users"
+    Banner "Users"
 
-    show whoami     whoami
-    show hostname   hostname
-    show id         id
-    show groups     groups
-    show users      cat /etc/passwd
+    Show "whoami"    whoami
+    Show "hostname"  hostname
+    Show "id"        id
+    Show "groups"    groups
+    Show "passwd"    cat /etc/passwd
 }
 
 SUGID() {
-    local path=$1
+    local path=${1:-/}
 
-    banner "SUID / SGID"
+    Banner "SUID / SGID"
 
-    if [[ -n "$path" ]]; then
-        echo "$GREEN Path: $path $RESET"
-
-        show "SUID files" find "$path" -type f -perm -4000 2>/dev/null
-        show "SGID files" find "$path" -type f -perm -2000 2>/dev/null
-    else
-        show "SUID files" find / -type f -perm -4000 2>/dev/null
-        show "SGID files" find / -type f -perm -2000 2>/dev/null
+    if [[ ! -d "$path" ]]; then
+        printf '[!] Invalid directory: %s\n' "$path" >&2
+        return 1
     fi
+
+    printf '%sPath: %s%s\n\n' "$GREEN" "$path" "$RESET"
+
+    Show "SUID files" find "$path" -type f -perm -4000 2>/dev/null
+    Show "SGID files" find "$path" -type f -perm -2000 2>/dev/null
 }
 
 System() {
-    banner "System"
+    Banner "System"
 
-    show uname             uname -a
-    show os-release        cat /etc/os-release
-    show "version system"  cat /proc/version
-    show "disk space"      df -h
+    Show "uname"            uname -a
+    Show "os-release"       cat /etc/os-release
+    Show "version system"   cat /proc/version
+    Show "disk space"       df -h
 }
 
 Network() {
-    banner "Network"
+    Banner "Network"
 
-    show hosts  cat /etc/hosts
-    show ss     ss -tulnp
+    Show "hosts"  cat /etc/hosts
+    Show "ss"     ss -tulnp
 }
 
 Other() {
-    banner "Other"
+    Banner "Other"
 
-    show "crontab (last 10)" tail -n 10 /etc/crontab
-    show "history (last 10)" tail -n 10 ~/.bash_history
+    if [[ -r /etc/crontab ]]; then
+        Show "crontab (last 10)" tail -n 10 /etc/crontab
+    else
+        printf '[!] Cannot read /etc/crontab\n'
+    fi
+
+    if [[ -r "$HOME/.bash_history" ]]; then
+        Show "history (last 10)" tail -n 10 "$HOME/.bash_history"
+    else
+        printf '[!] Bash history unavailable or unreadable\n'
+    fi
 }
 
 arguments() {
     local -a args=()
     local arg
+    local path
+    local seen_arg
+    local -A seen=()
 
     for arg in "$@"; do
-        if [[ ! " ${args[*]} " =~ " $arg " ]]; then
-            args+=("$arg")
-
-            # Always display the help message when the "help" argument is provided.
-            if [ "$arg" = "help" ]; then
-                Help
-
-                return
-            fi
-
+        if [[ "$arg" == "help" ]]; then
+            Help
+            return 0
         fi
+
+        if [[ ${seen["$arg"]+exists} ]]; then
+            continue
+        fi
+
+        seen["$arg"]=1
+        args+=("$arg")
     done
 
     if [[ ${#args[@]} -eq 0 ]]; then
         Users
-        SUGID
+        SUGID /
         System
         Network
         Other
         return
-
     fi
 
     for arg in "${args[@]}"; do
         case "$arg" in
-            u)
+            user)
                 Users
                 ;;
 
@@ -112,8 +150,14 @@ arguments() {
                 SUGID /
                 ;;
 
-            ss=/*)
-                local path="${arg#*=}"
+            ss=*)
+                path="${arg#*=}"
+
+                if [[ -z "$path" ]]; then
+                    printf '[!] Path cannot be empty\n' >&2
+                    continue
+                fi
+
                 SUGID "$path"
                 ;;
 
@@ -130,11 +174,10 @@ arguments() {
                 ;;
 
             *)
-                printf 'Unknown argument: %s\n' "$arg" >&2
+                printf '[!] Unknown argument: %s\n' "$arg" >&2
                 ;;
         esac
     done
 }
 
-### Start ###
 arguments "$@"
